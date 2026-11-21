@@ -11,7 +11,10 @@ from llm_provider import Usage
 from llm_provider.telemetry.events import (
     CallCompleted,
     CallFailed,
+    CallFailedOver,
+    CallRetried,
     CallStarted,
+    CandidateSkipped,
     CredentialFallback,
     event_name,
 )
@@ -33,6 +36,9 @@ EXPECTED_FIELDS = {
         "usage",
     },
     CredentialFallback: BASE | {"reason"},
+    CallRetried: BASE | {"request_id", "attempt", "error_kind", "wait_seconds"},
+    CallFailedOver: BASE | {"request_id", "error_kind", "to_provider", "to_model"},
+    CandidateSkipped: BASE | {"request_id", "reason"},
 }
 TEXT_CARRYING_NAMES = {"messages", "prompt", "response", "content", "api_key"}
 
@@ -86,10 +92,18 @@ def test_event_name_for_each_event() -> None:
         provider="p", model="m", call_id="c", origin="none", latency_ms=0.0, error_type="E", error_message=""
     )
     fallback = CredentialFallback(provider="p", model="m", reason="user_key_unavailable")
+    retried = CallRetried(provider="p", model="m", request_id="r", attempt=1, error_kind="rate_limited", wait_seconds=2.0)
+    failed_over = CallFailedOver(
+        provider="p", model="m", request_id="r", error_kind="model_unavailable", to_provider="q", to_model="n"
+    )
+    skipped = CandidateSkipped(provider="p", model="m", request_id="r", reason="no_credential")
 
-    assert [event_name(e) for e in (started, done, failed, fallback)] == [
+    assert [event_name(e) for e in (started, done, failed, fallback, retried, failed_over, skipped)] == [
         "llm_call_started",
         "llm_call_completed",
         "llm_call_failed",
         "llm_credential_fallback",
+        "llm_call_retried",
+        "llm_call_failed_over",
+        "llm_candidate_skipped",
     ]

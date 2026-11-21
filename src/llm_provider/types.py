@@ -9,9 +9,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from types import MappingProxyType
-from typing import Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from .secret import Secret
+
+if TYPE_CHECKING:  # resilience imports telemetry, which imports this module
+    from .resilience.policy import ResiliencePolicy
 
 
 def _freeze(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -152,6 +155,7 @@ class ResolvedLLM:
     context_window: int | None
     origin: Literal["user", "server", "placeholder", "none"]
     degraded_reason: str | None = None
+    resilience: ResiliencePolicy | None = None  # the role's, else the config's; set by resolve
 
     def __post_init__(self) -> None:
         _set(self, "params", _freeze(self.params))
@@ -195,6 +199,7 @@ class RoleSettings:
     max_tokens: int | Omit | None = None
     timeout_seconds: float | None = None
     params: Mapping[str, Any] = field(default_factory=dict)
+    resilience: ResiliencePolicy | None = None
 
     def __post_init__(self) -> None:
         _set(self, "params", _freeze(self.params))

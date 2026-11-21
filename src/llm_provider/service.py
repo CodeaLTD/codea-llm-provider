@@ -6,7 +6,8 @@ connection and reads no environment. Every method is sync.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import Any
 
 from .config import LLMProviderConfig
@@ -18,7 +19,8 @@ from .errors import (
 )
 from .interfaces import ClientAdapter, ProviderRegistry, ServerCredentials
 from .secret import Secret
-from .telemetry import CredentialFallback, Telemetry, scrub
+from .telemetry import CandidateSkipped, CredentialFallback, Telemetry, scrub
+from .telemetry.events import SkipReason
 from .types import (
     OMIT,
     CredentialUnavailable,
@@ -144,6 +146,80 @@ class LLMProviderService:
             context_window=profile.context_window,
             origin=origin,
             degraded_reason=degraded_reason,
+            resilience=role_settings.resilience or self.config.resilience,
+        )
+
+    def candidates(
+        self,
+        primary: LLMSelection | str,
+        *,
+        fallbacks: Sequence[LLMSelection] = (),
+        user_credentials: Mapping[str, UserCredential] = MappingProxyType({}),
+        role: str | None = None,
+        max_tokens: int | Omit | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> list[ResolvedLLM]:
+        """The candidates for one call, in order, each resolved (GC No implicit failover).
+
+        ``primary`` is an ``LLMSelection`` followed by the call's own ``fallbacks``, or the name of a
+        ``config.aliases`` pool. ``user_credentials`` maps a provider id to the user's key for it.
+        A candidate with no usable key is skipped (``no_credential``). When the user's own key was
+        meant for the primary, a candidate that would use the server's key is skipped
+        (``would_use_server_key``) unless ``config.fallback_may_use_server_key`` is set. If nothing
+        resolves, the primary's own error is raised.
+        """
+        pool = self._pool(primary, fallbacks)
+        users_primary = pool[0].provider in user_credentials
+        resolved: list[ResolvedLLM] = []
+        primary_error: ConfigurationError | None = None
+        for index, selection in enumerate(pool):
+            try:
+                candidate = self.resolve(
+                    selection,
+                    user_credential=user_credentials.get(selection.provider),
+                    role=role,
+                    max_tokens=max_tokens,
+                    params=params,
+                )
+            except (MissingCredentialError, UserCredentialUnavailableError) as error:
+                primary_error = error if index == 0 else primary_error
+                self._emit_skipped(selection, "no_credential")
+                continue
+            server_key_after_users = index > 0 and users_primary and candidate.origin == "server"
+            if server_key_after_users and not self.config.fallback_may_use_server_key:
+                self._emit_skipped(selection, "would_use_server_key")
+                continue
+            resolved.append(candidate)
+        if not resolved:
+            assert primary_error is not None  # the primary is the first in the pool and was skipped
+            raise primary_error
+        return resolved
+
+    def _pool(self, primary: LLMSelection | str, fallbacks: Sequence[LLMSelection]) -> list[LLMSelection]:
+        if isinstance(primary, str):
+            if fallbacks:
+                raise ConfigurationError(f"An alias takes no fallbacks: {primary!r} already lists its candidates")
+            try:
+                selections: Sequence[LLMSelection] = self.config.aliases[primary]
+            except KeyError:
+                raise ConfigurationError(f"Unknown alias: {primary!r}") from None
+            if not selections:
+                raise ConfigurationError(f"Alias {primary!r} lists no candidates")
+        else:
+            selections = (primary, *fallbacks)
+        return list(dict.fromkeys(selections))  # duplicates removed, order kept
+
+    def _emit_skipped(self, selection: LLMSelection, reason: SkipReason) -> None:
+        if self._telemetry is None:
+            return
+        self._telemetry.emit(
+            CandidateSkipped(
+                provider=selection.provider,
+                model=selection.model,
+                request_id=None,  # no request has started yet
+                reason=reason,
+                attrs=self._telemetry.current_attrs(),
+            )
         )
 
     def _role(self, role: str | None) -> RoleSettings:

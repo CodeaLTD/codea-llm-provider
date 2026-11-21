@@ -15,6 +15,7 @@ from typing import Any, Literal
 from ..types import Usage
 
 Origin = Literal["user", "server", "placeholder", "none"]
+SkipReason = Literal["no_credential", "would_use_server_key", "context_too_small", "unsupported_feature"]
 
 
 def _now() -> datetime:
@@ -67,13 +68,45 @@ class CredentialFallback(_Event):
     reason: str
 
 
-LLMEvent = CallStarted | CallCompleted | CallFailed | CredentialFallback
+@dataclass(frozen=True, kw_only=True)
+class CallRetried(_Event):
+    """The send ``attempt`` of one candidate failed with ``error_kind``; the next comes after ``wait_seconds``."""
+
+    request_id: str
+    attempt: int
+    error_kind: str
+    wait_seconds: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class CallFailedOver(_Event):
+    """``provider`` / ``model`` failed with ``error_kind``; the request moves on to ``to_provider`` / ``to_model``."""
+
+    request_id: str
+    error_kind: str
+    to_provider: str
+    to_model: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class CandidateSkipped(_Event):
+    """A candidate left out. ``request_id`` is ``None`` when ``LLMProviderService.candidates`` skips it,
+    before any request has started."""
+
+    request_id: str | None
+    reason: SkipReason
+
+
+LLMEvent = CallStarted | CallCompleted | CallFailed | CredentialFallback | CallRetried | CallFailedOver | CandidateSkipped
 
 _NAMES: dict[type, str] = {
     CallStarted: "llm_call_started",
     CallCompleted: "llm_call_completed",
     CallFailed: "llm_call_failed",
     CredentialFallback: "llm_credential_fallback",
+    CallRetried: "llm_call_retried",
+    CallFailedOver: "llm_call_failed_over",
+    CandidateSkipped: "llm_candidate_skipped",
 }
 
 
